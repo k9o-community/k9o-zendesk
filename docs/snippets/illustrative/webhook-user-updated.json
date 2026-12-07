@@ -1,0 +1,11 @@
+{
+  "type": "user.updated",
+  "user": {
+    "id": 1001,
+    "name": "<user-name>",
+    "email": "<user-email>",
+    "role": "end-user",
+    "organization_id": 2002,
+    "active": true
+  }
+}

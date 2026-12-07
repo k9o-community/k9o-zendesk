@@ -1,0 +1,423 @@
+openapi: "3.1.0"
+info:
+  title: Zendesk Runtime API
+  description: |
+    Runtime API of the Zendesk extension. It serves the webhook ingress
+    `POST /zendesk`. No handler is registered for the other operations in this
+    file (install, uninstall, backfill, ticket and macro operations). The
+    extension makes no call to Zendesk.
+
+    Requests operate within the authenticated project context; the gateway
+    forwards the caller's API key and project context.
+
+    Webhook deliveries are verified by the platform gateway against the
+    `webhook_ingress` declaration (`zendesk-hmac-sha256`) before the extension
+    sees them; the extension verifies nothing and holds no signing secret.
+  version: "1.4.4"
+  contact:
+    name: Kilimanjaro
+    url: https://kilimanjaro.dev
+
+servers:
+  - url: "{baseUrl}/@{projectSlug}/extensions/zendesk/v1"
+    description: Zendesk runtime API (project-scoped, v2.5.68 URL grammar)
+    variables:
+      baseUrl:
+        default: "https://{orgSlug}.api.k9o.io"
+        description: Org-scoped API base per subdomain routing mode
+      projectSlug:
+        default: "my-project"
+        description: Project slug (kebab-case; `[a-z][a-z0-9-]{1,62}`)
+
+tags:
+  - name: install
+    description: Install and uninstall operations
+  - name: webhook
+    description: Inbound webhook ingress (signature verified by the gateway)
+  - name: sync
+    description: Sync state inspection and backfill
+  - name: tickets
+    description: Ticket operations
+  - name: macros
+    description: Macro execution
+
+paths:
+
+  /install/start:
+    post:
+      operationId: install_start
+      x-k9o-method: "lifecycle.startInstall"
+      summary: Begin Zendesk OAuth install
+      description: |
+        No handler is registered for this operation. It describes
+        a request carrying Zendesk OAuth credentials that returns an authorize URL.
+      tags: [install]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subdomain, client_id, client_secret, redirect_uri, state]
+              properties:
+                subdomain: { type: string, description: "Zendesk account subdomain (e.g. 'acme')" }
+                client_id: { type: string }
+                client_secret: { type: string }
+                redirect_uri: { type: string, format: uri }
+                scopes:
+                  type: array
+                  items: { type: string }
+                  default: ["read", "write"]
+                state: { type: string, description: "CSRF state token — echo back on callback" }
+      responses:
+        "200":
+          description: Authorization URL ready
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorization_url, state]
+                properties:
+                  authorization_url: { type: string, format: uri }
+                  state: { type: string }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /install:
+    post:
+      operationId: install_create
+      x-k9o-method: "lifecycle.install"
+      summary: Install via Zendesk OAuth
+      description: |
+        No handler is registered for this operation. It describes
+        an OAuth code and redirect URI handshake.
+      tags: [install]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [oauth_code, redirect_uri]
+              properties:
+                oauth_code: { type: string }
+                redirect_uri: { type: string, format: uri }
+                state: { type: string }
+      responses:
+        "200":
+          description: Installed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  installation_id: { type: string }
+                  account_id: { type: string }
+                  installed_at: { type: integer, format: int64 }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /uninstall:
+    post:
+      operationId: install_remove
+      x-k9o-method: "lifecycle.uninstall"
+      summary: Uninstall
+      description: No handler is registered for this operation.
+      tags: [install]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id]
+              properties:
+                installation_id: { type: string }
+      responses:
+        "200":
+          description: Uninstalled
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  removed: { type: boolean }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /zendesk:
+    post:
+      operationId: webhook_receive
+      x-k9o-method: "webhooks.receive"
+      summary: Inbound Zendesk webhook receiver
+      description: |
+        Receives Zendesk webhook events and records them in the project's own
+        tables. The platform gateway verifies the signature
+        (`webhook_ingress[signature_scheme=zendesk-hmac-sha256]`) before delivery;
+        events that fail verification never reach the extension. A repeated
+        delivery is acknowledged and changes nothing.
+      tags: [webhook]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              description: |
+                Raw Zendesk webhook payload (vendor-specific shape; refer to
+                Zendesk webhook docs for canonical shapes per event type).
+              additionalProperties: true
+      responses:
+        "200":
+          description: Event processed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  event_id: { type: string }
+                  processed: { type: boolean }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /sync/backfill:
+    post:
+      operationId: sync_backfill_trigger
+      x-k9o-method: "sync.backfill"
+      summary: Backfill sync
+      description: No handler is registered for this operation.
+      tags: [sync]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [installation_id, resource_type]
+              properties:
+                installation_id: { type: string }
+                resource_type:
+                  type: string
+                  description: |
+                    Resource type identifier, such as "tickets" or "users".
+                from_timestamp: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: Backfill queued
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  job_id: { type: string }
+                  queued_at: { type: integer, format: int64 }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /tickets:
+    post:
+      operationId: tickets_create
+      x-k9o-method: "tickets.create"
+      summary: Create a Zendesk ticket
+      description: No handler is registered for this operation.
+      tags: [tickets]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [subject, comment]
+              properties:
+                subject: { type: string }
+                comment:
+                  type: object
+                  required: [body]
+                  properties:
+                    body: { type: string }
+                    public: { type: boolean, default: false }
+                priority:
+                  type: string
+                  enum: [urgent, high, normal, low]
+                type:
+                  type: string
+                  enum: [problem, incident, question, task]
+                requester_id: { type: string, description: "Zendesk user ID of the requester" }
+      responses:
+        "200":
+          description: Ticket created
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketSummary" }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /tickets/{ticket_id}:
+    put:
+      operationId: tickets_update
+      x-k9o-method: "tickets.update"
+      summary: Update a Zendesk ticket
+      description: No handler is registered for this operation.
+      tags: [tickets]
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status:
+                  type: string
+                  enum: [new, open, pending, hold, solved, closed]
+                assignee_id: { type: string }
+                priority:
+                  type: string
+                  enum: [urgent, high, normal, low]
+      responses:
+        "200":
+          description: Ticket updated
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TicketSummary" }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /tickets/{ticket_id}/comments:
+    post:
+      operationId: tickets_add_comment
+      x-k9o-method: "tickets.comment"
+      summary: Add a comment to a Zendesk ticket
+      description: No handler is registered for this operation.
+      tags: [tickets]
+      parameters:
+        - name: ticket_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+                public: { type: boolean, default: true }
+      responses:
+        "200":
+          description: Comment added
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  comment_id: { type: integer }
+                  ticket_id: { type: integer }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+  /macros/{macro_id}/execute:
+    post:
+      operationId: macros_execute
+      x-k9o-method: "macros.execute"
+      summary: Execute a Zendesk macro on a ticket
+      description: |
+        No handler is registered for this operation. It describes a
+        macro execution that can answer 202 with a pendingId while an approval is pending.
+      tags: [macros]
+      parameters:
+        - name: macro_id
+          in: path
+          required: true
+          schema: { type: integer }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ticket_id]
+              properties:
+                ticket_id: { type: integer }
+      responses:
+        "200":
+          description: Macro executed
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket_id: { type: integer }
+                  macro_id: { type: integer }
+                  applied_actions:
+                    type: array
+                    items: { type: string }
+        "202":
+          description: Approval pending
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pendingId: { type: string }
+                  estimatedResolutionAt: { type: string, format: date-time, nullable: true }
+        default:
+          description: Error
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/K9oErrorEnvelope" }
+
+components:
+  schemas:
+
+    TicketSummary:
+      type: object
+      required: [ticket_id, status, subject]
+      properties:
+        ticket_id: { type: integer }
+        status: { type: string }
+        subject: { type: string }
+
+    K9oErrorEnvelope:
+      type: object
+      description: |
+        Error envelope: a code, a message and optional details.
+      required: [code, message]
+      properties:
+        code: { type: string }
+        message: { type: string }
+        correlationId: { type: string }
+        details:
+          type: object
+          additionalProperties: true
+

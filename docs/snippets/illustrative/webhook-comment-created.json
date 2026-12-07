@@ -1,0 +1,12 @@
+{
+  "type": "comment.created",
+  "ticket": { "id": 4821 },
+  "comment": {
+    "id": 9001,
+    "author_id": 1001,
+    "author": { "email": "<author-email>" },
+    "body": "<comment-text>",
+    "public": true,
+    "created_at": "2026-05-01T09:35:00Z"
+  }
+}
